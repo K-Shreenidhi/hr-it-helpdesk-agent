@@ -7,12 +7,11 @@ import sys
 
 import psycopg
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 from pgvector.psycopg import register_vector
 from pydantic import BaseModel
 
 from app.embeddings import embed_query
+from app.llm import ask_json
 
 TOP_K = 4
 NOT_FOUND = "Not found: the policy documents don't cover that."
@@ -58,18 +57,9 @@ def answer_question(question):
         f"[{n}] {c['source']} - {c['section']}\n{c['content']}"
         for n, c in enumerate(chunks, start=1)
     )
-    with genai.Client(api_key=os.environ["GEMINI_API_KEY"]) as client:
-        response = client.models.generate_content(
-            model=os.environ["LLM_MODEL"],
-            contents=f"Policy excerpts:\n{excerpts}\n\nQuestion: {question}",
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0,
-                response_mime_type="application/json",
-                response_schema=PolicyAnswer,
-            ),
-        )
-    result = response.parsed
+    result = ask_json(
+        SYSTEM_PROMPT, f"Policy excerpts:\n{excerpts}\n\nQuestion: {question}", PolicyAnswer
+    )
 
     # Sources come from our own chunks, so the model cannot invent a citation.
     # An answer without a valid source is treated as not found.

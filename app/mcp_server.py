@@ -5,6 +5,7 @@ HELPDESK_EMPLOYEE_ID. No tool can change it, so the LLM can choose whose record
 to ask for but never who is asking. Row-Level Security decides what comes back.
 """
 import os
+from typing import Any
 
 import psycopg
 from mcp.server import MCPServer
@@ -33,7 +34,7 @@ def query(sql, params):
 
 
 @mcp.tool()
-def get_leave_balance(employee_id: str | None = None) -> dict:
+def get_leave_balance(employee_id: str | None = None) -> dict[str, Any]:
     """Get leave balances (casual, sick, earned) in days.
 
     Leave employee_id empty for the logged-in user. Only HR can see other employees.
@@ -49,7 +50,7 @@ def get_leave_balance(employee_id: str | None = None) -> dict:
 
 
 @mcp.tool()
-def get_employee_profile(employee_id: str | None = None) -> dict:
+def get_employee_profile(employee_id: str | None = None) -> dict[str, Any]:
     """Get an employee's name, department, email and phone.
 
     Leave employee_id empty for the logged-in user. Only HR can see other employees.
