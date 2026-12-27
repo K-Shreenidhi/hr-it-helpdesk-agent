@@ -53,14 +53,26 @@ ALTER TABLE employees ENABLE ROW LEVEL SECURITY;
 ALTER TABLE leave_balances ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tickets ENABLE ROW LEVEL SECURITY;
 
+-- HR status is looked up from the employee ID, so the app cannot claim it.
+-- SECURITY DEFINER lets the lookup read employees without triggering the
+-- employees policy again (which would recurse forever).
+CREATE FUNCTION current_user_is_hr() RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT COALESCE((SELECT is_hr FROM public.employees
+                     WHERE id = current_setting('app.employee_id', true)), FALSE)
+$$;
+REVOKE EXECUTE ON FUNCTION current_user_is_hr() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION current_user_is_hr() TO helpdesk_app;
+
 CREATE POLICY own_or_hr ON employees FOR SELECT TO helpdesk_app
 USING (id = current_setting('app.employee_id', true)
-       OR current_setting('app.is_hr', true) = 'true');
+       OR current_user_is_hr());
 
 CREATE POLICY own_or_hr ON leave_balances FOR SELECT TO helpdesk_app
 USING (employee_id = current_setting('app.employee_id', true)
-       OR current_setting('app.is_hr', true) = 'true');
+       OR current_user_is_hr());
 
 CREATE POLICY own_or_hr ON tickets TO helpdesk_app
 USING (employee_id = current_setting('app.employee_id', true)
-       OR current_setting('app.is_hr', true) = 'true');
+       OR current_user_is_hr());
