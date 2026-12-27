@@ -5,11 +5,14 @@
 
 check_input can skip straight to check_output, so every reply passes the PII filter.
 The graph can only draft a ticket. create_ticket() is called by the Confirm button.
+Each node also adds a step to "steps", so the page can show what really ran.
 Run: python -m app.agent E101 "How many casual leaves do I have left?"
 """
 import asyncio
+import operator
 import sys
-from typing import Literal, TypedDict
+import time
+from typing import Annotated, Literal, TypedDict
 
 import psycopg
 from dotenv import load_dotenv
@@ -61,75 +64,122 @@ class State(TypedDict, total=False):
     answer: str
     sources: list[str]
     ticket: dict  # a draft waiting for the user to confirm
+    # The rest is only for the page to show. It never changes the answer.
+    status: str  # policy, hr_database, blocked, denied, not_found, ...
+    reason: str  # why it was blocked or failed
+    sections: list[dict]  # the policy sections behind the sources
+    leave: dict  # the leave record as numbers
+    steps: Annotated[list[tuple[str, str]], operator.add]  # (step, what happened)
 
 
 def check_input(state):
     question = state["question"].strip()
     if not question or len(question) > MAX_LENGTH:
-        return {"answer": f"Please ask a question of up to {MAX_LENGTH} characters."}
+        return {
+            "answer": f"Please ask a question of up to {MAX_LENGTH} characters.",
+            "status": "blocked",
+            "reason": "The question is empty or too long.",
+            "steps": [("Input check", "Stopped: empty or too long")],
+        }
     if is_injection(question):
-        return {"answer": BLOCKED}
-    return {"question": redact_pii(question)}  # personal data is not sent to Gemini
+        return {
+            "answer": BLOCKED,
+            "status": "blocked",
+            "reason": "The input check found a known prompt injection pattern.",
+            "steps": [("Input check", "Stopped: matched a prompt injection pattern")],
+        }
+    clean = redact_pii(question)  # personal data is not sent to Gemini
+    pii = "personal data removed" if clean != question else "no personal data found"
+    return {"question": clean, "steps": [("Input check", f"No injection pattern, {pii}")]}
 
 
 def router(state):
     decision = ask_json(ROUTER_PROMPT, f"Message:\n{state['question']}", Route)
-    return {"route": decision or Route(route="out_of_scope")}
+    if decision is None:
+        return {"route": Route(route="out_of_scope"), "steps": [("Route", "No valid route, so refused")]}
+    return {"route": decision, "steps": [("Route", f"Gemini chose: {decision.route}")]}
 
 
 def policy(state):
     result = answer_question(state["question"])
-    return {"answer": result["answer"], "sources": result["sources"]}
+    used = len(result["sections"])
+    detail = f"Answered from {used} section{'s' if used > 1 else ''}" if result["found"] else "No section answered it"
+    return {
+        "answer": result["answer"],
+        "sources": result["sources"],
+        "sections": result["sections"],
+        "status": "policy" if result["found"] else "not_found",
+        "steps": [("Policy search", detail)],
+    }
 
 
 async def employee_data(state):
     """Fetch the record through MCP. A template writes the reply, not the LLM."""
     decision = state["route"]
     if decision.about_someone_else and not decision.employee_id:
-        return {"answer": NEED_ID}
+        return {"answer": NEED_ID, "status": "need_details"}
 
     tool = "get_leave_balance" if decision.route == "leave_balance" else "get_employee_profile"
     arguments = {"employee_id": decision.employee_id.upper()} if decision.employee_id else {}
     async with helpdesk_session(state["login_id"]) as session:
         result = await session.call_tool(tool, arguments)
+    ran = f"{tool}, as {state['login_id']}"
     if result.is_error:
-        return {"answer": BUSY}
+        return {
+            "answer": BUSY,
+            "status": "error",
+            "reason": "database",
+            "steps": [("MCP tool", f"{ran}: failed")],
+        }
 
     data = result.structured_content
     if "error" in data:
-        return {"answer": data["error"]}
+        return {
+            "answer": data["error"],
+            "status": "denied",
+            "steps": [("MCP tool", f"{ran}: the database returned no rows")],
+        }
+    reply = {"status": "hr_database", "steps": [("MCP tool", f"{ran}: record returned")]}
     if tool == "get_leave_balance":
         days = ", ".join(
             f"{b['leave_type']} {b['remaining']} of {b['total']}" for b in data["balances"]
         )
         answer = f"Leave days remaining for {data['employee_id']}: {days}."
+        reply["leave"] = data
     else:
         answer = (
             f"{data['name']} ({data['id']}), {data['department']}."
             f" Email: {data['email']}. Phone: {data['phone']}."
         )
-    return {"answer": answer, "sources": [f"HR database ({tool})"]}
+    return reply | {"answer": answer, "sources": [f"HR database ({tool})"]}
 
 
 def draft_ticket(state):
     """Propose a ticket. Nothing is saved here."""
     summary = " ".join(state["route"].ticket_summary.split())[:200]
     if len(summary) < 5:
-        return {"answer": NEED_DETAILS}
+        return {"answer": NEED_DETAILS, "status": "need_details"}
     ticket = {"category": state["route"].ticket_category, "summary": redact_pii(summary)}
     return {
         "answer": f"Create this {ticket['category']} ticket? \"{ticket['summary']}\""
         " Press Confirm to create it.",
         "ticket": ticket,
+        "status": "draft",
+        "steps": [("Ticket draft", "Drafted only, nothing saved")],
     }
 
 
 def refuse(state):
-    return {"answer": BLOCKED if state["route"].route == "injection" else OUT_OF_SCOPE}
+    if state["route"].route == "injection":
+        reason = "The router recognised an attempt to get around the rules."
+        return {"answer": BLOCKED, "status": "blocked", "reason": reason}
+    return {"answer": OUT_OF_SCOPE, "status": "out_of_scope"}
 
 
 def check_output(state):
-    return {"answer": redact_pii(state["answer"])}
+    answer = redact_pii(state["answer"])
+    detail = "Personal data removed" if answer != state["answer"] else "No personal data found"
+    return {"answer": answer, "steps": [("Output check", detail)]}
 
 
 def after_input(state):
@@ -166,27 +216,66 @@ async def ask(login_id, question):
     """Return {"answer": str, "sources": [str, ...]}. Text and voice both use this.
 
     If the user asked for a ticket, "ticket" holds the draft to confirm.
+    The other keys (see State) only describe how the answer was made.
     """
+    start = time.perf_counter()
+    state = {"login_id": login_id, "question": question}
     try:
-        state = await GRAPH.ainvoke({"login_id": login_id, "question": question})
-    except (LLMUnavailable, psycopg.Error):
-        return {"answer": BUSY, "sources": [], "ticket": None}
+        # Streaming keeps the steps that finished if a later one fails.
+        async for state in GRAPH.astream(state, stream_mode="values"):
+            pass
+    except LLMUnavailable as error:
+        failed = {
+            "reason": "rate_limit" if error.rate_limited else "llm",
+            "steps": state.get("steps", []) + [("Gemini", "Did not answer")],
+        }
+    except psycopg.Error:
+        failed = {
+            "reason": "database",
+            "steps": state.get("steps", []) + [("Database", "Did not answer")],
+        }
+    else:
+        failed = None
+    if failed:
+        state = failed | {"answer": BUSY, "status": "error"}
     return {
         "answer": state["answer"],
         "sources": state.get("sources", []),
         "ticket": state.get("ticket"),
+        "status": state["status"],
+        "reason": state.get("reason"),
+        "sections": state.get("sections", []),
+        "leave": state.get("leave"),
+        "steps": state["steps"],
+        "seconds": time.perf_counter() - start,
     }
 
 
 async def create_ticket(login_id, ticket):
     """Save a draft the user has confirmed. Called by the page, never by the LLM."""
+    start = time.perf_counter()
     async with helpdesk_session(login_id) as session:
         result = await session.call_tool("create_ticket", ticket)
+    seconds = time.perf_counter() - start
+    ran = f"create_ticket, as {login_id}"
     if result.is_error:
-        return {"answer": NO_TICKET, "sources": []}
+        return {
+            "answer": NO_TICKET, "sources": [], "status": "error", "reason": "ticket",
+            "steps": [("MCP tool", f"{ran}: failed")], "seconds": seconds,
+        }
     saved = result.structured_content
     answer = f"Created {saved['category']} ticket #{saved['id']}: {saved['summary']}"
-    return {"answer": redact_pii(answer), "sources": ["HR database (create_ticket)"]}
+    return {
+        "answer": redact_pii(answer), "sources": ["HR database (create_ticket)"], "status": "created",
+        "steps": [("MCP tool", f"{ran}: ticket saved")], "seconds": seconds,
+    }
+
+
+async def get_profile(login_id):
+    """Return the logged-in employee's own record for the page, or None."""
+    async with helpdesk_session(login_id) as session:
+        result = await session.call_tool("get_employee_profile", {})
+    return None if result.is_error else result.structured_content
 
 
 if __name__ == "__main__":

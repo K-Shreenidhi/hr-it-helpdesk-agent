@@ -16,6 +16,10 @@ HTTP_OPTIONS = types.HttpOptions(
 class LLMUnavailable(Exception):
     """Gemini timed out, hit its rate limit or is down."""
 
+    def __init__(self, error):
+        super().__init__(str(error))
+        self.rate_limited = getattr(error, "code", None) == 429
+
 
 def ask_json(system_prompt, content, schema):
     """Return Gemini's reply as an instance of schema (a pydantic model), or None."""
@@ -33,5 +37,5 @@ def ask_json(system_prompt, content, schema):
                 model=os.environ["LLM_MODEL"], contents=content, config=config
             )
     except (APIError, httpx2.HTTPError) as error:
-        raise LLMUnavailable(str(error)) from error
+        raise LLMUnavailable(error) from error
     return response.parsed

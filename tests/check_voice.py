@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 from app.agent import BLOCKED
 from app.rag import retrieve
-from app.voice import MAX_AUDIO_BYTES, NOT_HEARD, TOO_LONG, ask_by_voice, speech_html
+from app.voice import MAX_AUDIO_BYTES, NOT_HEARD, TOO_LONG, ask_by_voice, is_silent
 
 AUDIO = Path(__file__).resolve().parent / "audio"
 
@@ -50,15 +50,13 @@ async def check(case):
     wav = (AUDIO / recording).read_bytes() if isinstance(recording, str) else recording
     heard, reply = await ask_by_voice("E101", wav)
     ok = heard_text in heard and expected in reply["answer"] and forbidden not in reply["answer"]
+    ok = ok and not is_silent(reply["audio"])  # every answer must really be spoken
     return ok, name, heard, reply["answer"]
 
 
 async def main():
     retrieve("warm up")  # load the embedding model once before running in parallel
     results = await asyncio.gather(*(check(case) for case in CASES))
-    html = speech_html('</script><script>alert("x")</script>')
-    results.append((html.count("<script>") == 1 and html.count("</script>") == 1,
-                    "answer text can't inject a script", "", "escaped"))
     for ok, name, heard, answer in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name}\n      heard: {heard!r}\n      answer: {answer}")
     passed = sum(ok for ok, *_ in results)

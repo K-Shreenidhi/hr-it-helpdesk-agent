@@ -1,0 +1,25 @@
+# The page follows the computer's light or dark setting. Teal is the only accent colour.
+
+[client]
+toolbarMode = "minimal" # hides the Deploy button and the developer menu
+
+[theme]
+baseRadius = "0.6rem"
+
+[theme.light]
+primaryColor = "#0F766E"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F6F6"
+textColor = "#17211F"
+borderColor = "#DCE4E2"
+grayBackgroundColor = "#E8EEEC"
+grayTextColor = "#43524F"
+
+[theme.dark]
+primaryColor = "#2DBDB0"
+backgroundColor = "#101716"
+secondaryBackgroundColor = "#1A2423"
+textColor = "#E6EDEB"
+borderColor = "#2E3B39"
+grayBackgroundColor = "#26322F"
+grayTextColor = "#C3CFCC"

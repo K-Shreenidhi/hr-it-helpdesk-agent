@@ -47,8 +47,11 @@ def retrieve(question):
 
 
 def answer_question(question):
-    """Return {"found": bool, "answer": str, "sources": [str, ...]}."""
-    not_found = {"found": False, "answer": NOT_FOUND, "sources": []}
+    """Return {"found": bool, "answer": str, "sources": [str, ...], "sections": [chunk, ...]}.
+
+    "sections" holds the full chunk behind each source, for the page to show.
+    """
+    not_found = {"found": False, "answer": NOT_FOUND, "sources": [], "sections": []}
     chunks = retrieve(question)
     if not chunks:
         return not_found
@@ -69,7 +72,8 @@ def answer_question(question):
     if not used:
         return not_found
     sources = [f"{chunks[n - 1]['source']} - {chunks[n - 1]['section']}" for n in used]
-    return {"found": True, "answer": result.answer, "sources": sources}
+    sections = [chunks[n - 1] for n in used]
+    return {"found": True, "answer": result.answer, "sources": sources, "sections": sections}
 
 
 if __name__ == "__main__":
