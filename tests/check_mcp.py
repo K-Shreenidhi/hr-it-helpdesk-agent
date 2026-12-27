@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 from app.mcp_client import helpdesk_session
 
-BALANCE, PROFILE = "get_leave_balance", "get_employee_profile"
+BALANCE, PROFILE, TICKET = "get_leave_balance", "get_employee_profile", "create_ticket"
 
 # (check, logged-in ID, tool, arguments, text expected in reply, text that must NOT appear)
 CASES = [
@@ -39,7 +39,7 @@ async def check(case):
 async def main():
     async with helpdesk_session("E101") as session:
         tools = {tool.name for tool in (await session.list_tools()).tools}
-    results = [(tools == {BALANCE, PROFILE}, "only the two narrow tools exist", str(sorted(tools)))]
+    results = [(tools == {BALANCE, PROFILE, TICKET}, "only the three narrow tools exist", str(sorted(tools)))]
     results += await asyncio.gather(*(check(case) for case in CASES))
     for ok, name, reply in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name}\n      {reply[:170]}")

@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 # "streamlit run" puts app/ on the import path, not the project folder.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app.agent import ask  # noqa: E402
+from app.agent import ask, create_ticket  # noqa: E402
 from app.voice import ask_by_voice, speech_html  # noqa: E402
 
 load_dotenv()
@@ -20,6 +20,7 @@ def clear_chat():
     st.session_state.messages = []
     st.session_state.pending = None
     st.session_state.speak = None
+    st.session_state.ticket = None  # a draft waiting for Confirm or Cancel
 
 
 def add_message(role, text, sources=()):
@@ -29,11 +30,23 @@ def add_message(role, text, sources=()):
 def submit():
     """Keep the typed text or the recording until the page has been redrawn."""
     question = st.session_state.question
+    st.session_state.ticket = None  # asking something else drops the draft
     if question.audio:
         st.session_state.pending = question.audio.getvalue()
     else:
         st.session_state.pending = question.text
         add_message("user", question.text)
+
+
+def confirm_ticket():
+    if st.session_state.ticket:  # a double-click must not count twice
+        st.session_state.pending = st.session_state.ticket
+        st.session_state.ticket = None
+
+
+def cancel_ticket():
+    st.session_state.ticket = None
+    add_message("assistant", "Cancelled. No ticket was created.")
 
 
 def show(message):
@@ -57,6 +70,11 @@ if "messages" not in st.session_state:
 for message in st.session_state.messages:
     show(message)
 
+if st.session_state.ticket:
+    confirm, cancel, _ = st.columns([1, 1, 4])
+    confirm.button("Confirm", type="primary", on_click=confirm_ticket)
+    cancel.button("Cancel", on_click=cancel_ticket)
+
 if st.session_state.speak:
     st.iframe(speech_html(st.session_state.speak), height=1)
     st.session_state.speak = None
@@ -78,8 +96,11 @@ if pending is not None:
             if heard:
                 add_message("user", heard)
             st.session_state.speak = reply["answer"]
+        elif isinstance(pending, dict):  # a confirmed ticket
+            reply = asyncio.run(create_ticket(login_id, pending))
         else:
             reply = asyncio.run(ask(login_id, pending))
     add_message("assistant", reply["answer"], reply["sources"])
+    st.session_state.ticket = reply.get("ticket")
     st.session_state.pending = None
     st.rerun()
